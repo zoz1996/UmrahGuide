@@ -1,0 +1,49 @@
+name: Android APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build unsigned APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleRelease
+      - name: Sign release if both repository secrets exist
+        if: github.ref == 'refs/heads/main'
+        env:
+          KEY_B64: ${{ secrets.UMRAH_KEYSTORE_BASE64 }}
+          PASS: ${{ secrets.UMRAH_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEY_B64" || -z "$PASS" ]]; then
+            echo "::notice::Signing secrets missing. The build was checked but no signed update was produced."
+            exit 0
+          fi
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/guide.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEY_B64" | base64 --decode > "$key"
+          unset KEY_B64
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          "$sdk/zipalign" -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$sdk/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias guide --ks-pass env:PASS --key-pass env:PASS --out UmrahGuide.apk "$RUNNER_TEMP/aligned.apk"
+          unset PASS
+          "$sdk/apksigner" verify --print-certs UmrahGuide.apk | grep -F 'certificate SHA-256 digest: c885ae2adbb010279d705829df3bfec4c516b4dba83985b3bf1a3b71ca16e9f7'
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('UmrahGuide.apk') != ''
+        with:
+          name: UmrahGuide
+          path: UmrahGuide.apk
